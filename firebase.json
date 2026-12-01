@@ -1,4 +1,9 @@
 {
+  "functions": {
+    "source": "functions",
+    "runtime": "nodejs22",
+    "ignore": ["node_modules", "*.test.js", "*.log"]
+  },
   "hosting": {
     "site": "our-wave",
     "public": "dist",

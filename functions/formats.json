@@ -1,0 +1,12 @@
+{
+  "txt": "text/plain",
+  "pdf": "application/pdf",
+  "html": "text/html",
+  "json": "application/json",
+  "md": "text/markdown",
+  "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "png": "image/png",
+  "jpg": "image/jpeg",
+  "jpeg": "image/jpeg",
+  "webp": "image/webp"
+}

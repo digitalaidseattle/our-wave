@@ -18,19 +18,12 @@ import { GrantContext, GrantRecipe } from '../../types';
 import { DUPLICATE_PROJECT_CONTEXT_ERROR } from '../../utils/recipeValidation';
 import { UrlContextService } from '../../services/urlContextService';
 import { getContextTokenLabel } from './contextTokenUtils';
+import { contextFileType, processContextFile, SUPPORTED_FILE_TYPES, SUPPORTED_FILE_LABEL } from '../../services/projectContextFiles';
 
 const urlContextService = UrlContextService.getInstance();
 
-const SUPPORTED_FILE_TYPES = [
-    "text/plain",
-    "application/pdf",
-    "text/html",
-    "application/json",
-    "text/markdown"
-];
-
 const LABEL_UPLOAD_TITLE = "Select files";
-const LABEL_UPLOAD_SUBTITLE = "Supported types are: .txt, .pdf, .html, .json, .md";
+const LABEL_UPLOAD_SUBTITLE = `Supported types are: ${SUPPORTED_FILE_LABEL}. Maximum file size: 10 MB.`;
 
 interface ContextFieldProps {
     value: string | null;
@@ -242,57 +235,43 @@ export const GrantContextEditor: React.FC<GrantContextEditorProps> = ({ onChange
         }
 
         const supportedFiles = files.filter(file => {
-            const fileType = file.type;
-            if (!fileType || !SUPPORTED_FILE_TYPES.includes(fileType)) {
-                notifications.error(`Unsupported file type: ${file.name}. Supported types are: ${SUPPORTED_FILE_TYPES.join(", ")}`);
+            try {
+                contextFileType(file);
+                return true;
+            } catch (error) {
+                notifications.error(error instanceof Error ? error.message : String(error));
                 return false;
             }
-            return true;
         });
-
         if (supportedFiles.length === 0) return;
 
-        // Show spinner rows immediately via local state — no parent state change needed yet
-        const uploadingNames = new Set(supportedFiles.map(f => f.name));
-        setUploadingFileNames(uploadingNames);
+        const uploadRecipe = recipe;
+        setUploadingFileNames(new Set(supportedFiles.map(file => file.name)));
         onUploadingChange?.(true);
-
-        // Calculate token counts; null means unavailable (e.g. browser CORS restriction on Gemini Files API)
-        // Text-readable files are read directly and counted via calcTokenCount (works in browser).
-        // Binary files (e.g. PDF) must use calcFileTokenCount which requires server-side API — returns null in browser.
-        const TEXT_READABLE_TYPES = ["text/plain", "text/html", "application/json", "text/markdown"];
-        const newContexts = await Promise.all(supportedFiles.map(async file => {
-            let tokenCount: number | null = null;
-            if (TEXT_READABLE_TYPES.includes(file.type)) {
+        try {
+            const results = await Promise.all(supportedFiles.map(async file => {
                 try {
-                    const text = await file.text();
-                    tokenCount = await grantAiService.calcTokenCount(recipe.modelType, text);
-                } catch (err) {
-                    console.error("Error calculating token count for text file", err);
-                    tokenCount = null;
+                    const type = contextFileType(file);
+                    const { tokenCount } = await processContextFile(file, recipe.modelType);
+                    // Normalize MIME metadata for browsers that only provide an extension.
+                    const normalizedFile = file.type === type ? file : new File([file], file.name, { type });
+                    const context: GrantContext = { type, value: '', name: file.name, file: normalizedFile };
+                    if (tokenCount !== null) context.tokenCount = tokenCount;
+                    return context;
+                } catch (error) {
+                    notifications.error(`Could not process ${file.name}: ${error instanceof Error ? error.message : String(error)}`);
+                    return null;
                 }
-            } else {
-                tokenCount = await grantAiService.calcFileTokenCount(recipe.modelType, file);
-            }
-            const newContext: GrantContext = {
-                type: file.type,
-                value: "",
-                name: file.name,
-                file: file
-            };
-            // Firestore rejects literal `undefined` field values, so only set tokenCount when known
-            if (tokenCount !== null) {
-                newContext.tokenCount = tokenCount;
-            }
-            return newContext;
-        }));
-
-        // Add completed contexts, clear spinners, show done checkmarks for 2s
-        onChange({ ...recipe, contexts: [...(contexts ?? []), ...newContexts] });
-        setUploadingFileNames(new Set());
-        onUploadingChange?.(false);
-        const completedNames = new Set(newContexts.map(c => c.name as string));
-        setDoneFileNames(prev => new Set([...prev, ...completedNames]));
+            }));
+            const newContexts = results.filter((context): context is GrantContext => context !== null);
+            const current = latestRecipe.current;
+            if (!mounted.current || current.id !== uploadRecipe.id) return;
+            onChange({ ...current, contexts: [...(current.contexts ?? []), ...newContexts] });
+            setDoneFileNames(prev => new Set([...prev, ...newContexts.map(context => context.name as string)]));
+        } finally {
+            if (mounted.current) setUploadingFileNames(new Set());
+            onUploadingChange?.(false);
+        }
     }
 
     return (
@@ -311,6 +290,7 @@ export const GrantContextEditor: React.FC<GrantContextEditorProps> = ({ onChange
                         <Button
                             variant="outlined"
                             onClick={() => setShowUploadDialog(true)}
+                            disabled={uploadingFileNames.size > 0}
                             startIcon={<PlusOutlined />}
                             sx={{ alignSelf: 'flex-start' }}>
                             File

@@ -5,15 +5,13 @@
  * 
 */
 
-import { createPartFromText, createPartFromUri, createUserContent, GoogleGenAI, Part } from "@google/genai";
+import { createPartFromText, createUserContent, GoogleGenAI, Part } from "@google/genai";
 import { SettingsService } from "../settingsService";
 import { AiResponse, GrantContext } from "../../types";
-import { storageService } from "../../App";
+import { processContextFile, processSavedContext } from '../projectContextFiles';
 import { UrlContextService } from "../urlContextService";
 import { StorageFile } from "@digitalaidseattle/core";
 import { GrantAiService } from "../grantAiService";
-
-const CLOUD_FOLDER = import.meta.env.VITE_FIREBASE_STORAGE_FOLDER;
 
 export class GeminiService implements GrantAiService {
 
@@ -65,7 +63,7 @@ export class GeminiService implements GrantAiService {
     }
 
     async createParts(contexts: GrantContext[]): Promise<Part[]> {
-        const parts = await Promise.all(contexts.map(async (gc, idx) => {
+        const parts = await Promise.all(contexts.map(async (gc) => {
             try {
                 switch (gc.type) {
                     case 'url':
@@ -73,9 +71,7 @@ export class GeminiService implements GrantAiService {
                     case 'text':
                         return gc.value ? createPartFromText(gc.value) : null;
                     default: {
-                        // Any other type is a file MIME type (e.g. application/pdf)
-                        const uri = await storageService.getDownloadURL(`${CLOUD_FOLDER}/${gc.name}`);
-                        return createPartFromUri(uri, contexts[idx].type);
+                        return (await processSavedContext(gc)).part;
                     }
                 }
             } catch (error) {
@@ -94,7 +90,7 @@ export class GeminiService implements GrantAiService {
         return createPartFromText(html);
     }
 
-    createSchema(schemaParams: string[]): any {
+    createSchema(schemaParams: string[]) {
         return {
             type: 'object',
             properties: Object.fromEntries(
@@ -145,48 +141,14 @@ export class GeminiService implements GrantAiService {
     }
 
     async calcFileTokenCount(model: string, file: File): Promise<number | null> {
-        try {
-            const ai = this.requireAi();
-            const uploaded = await ai.files.upload({
-                file: file,
-                config: { mimeType: file.type },
-            });
-            const response = await ai.models.countTokens({
-                model: model,
-                contents: createUserContent([
-                    "Count tokens for this document",
-                    createPartFromUri(uploaded.uri!, uploaded.mimeType!),
-                ])
-            });
-            return response.totalTokens ?? 0;
-        } catch (err) {
-            // NOTE: ai.files.upload() is a server-side Gemini Files API — it fails in the
-            // browser due to CORS and API key restrictions. Token count will be unavailable
-            // for binary files (e.g. PDFs) uploaded directly from the browser.
-            // calcStorageFileTokenCount has the same issue and also returns null-equivalent.
-            // TODO: Move file token counting to a Firebase Cloud Function.
-            console.error("Error calculating token count for file", err);
-            return null;
-        }
+        return (await processContextFile(file, model)).tokenCount;
     }
 
     async calcStorageFileTokenCount(model: string, file: StorageFile): Promise<number> {
-        try {
-            const ai = this.requireAi();
-            const uri = await storageService.getDownloadURL(file.fullPath);
-            return ai.models
-                .countTokens({
-                    model: model,
-                    contents: createUserContent([
-                        "Count tokens for this document",
-                        createPartFromUri(uri, file.type ?? "application/octet-stream"),
-                    ])
-                })
-                .then(response => response.totalTokens ?? 0);
-        } catch (err) {
-            console.error("Error calculating token count for FirebaseStorageFile", err);
-            return 0;
-        }
+        const { tokenCount } = await processSavedContext({
+            name: file.name, type: file.type ?? '', value: '', storagePath: file.fullPath,
+        }, model);
+        return tokenCount ?? 0;
     }
 
     async getModels(): Promise<string[]> {

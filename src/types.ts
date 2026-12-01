@@ -27,6 +27,7 @@ export type GrantContext = {
   tokenCount?: number;
   file?: File;
   fileUrl?: string;
+  storagePath?: string;
 }
 
 export type GrantRecipe = Entity & {

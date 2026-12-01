@@ -16,7 +16,7 @@ async function organizeContextsFiles(recipe: GrantRecipe): Promise<GrantContext[
     // get existing files
     const cloudFiles = await storageService
         .list(`${GLOUD_FOLDER}/${recipe.id}`)
-        .then((files: any[]) => files.map((file: any) => file.name));
+        .then((files: { name: string }[]) => files.map(file => file.name));
 
     const updatedContexts: GrantContext[] = [];
     for (const context of recipe.contexts) {
@@ -24,12 +24,13 @@ async function organizeContextsFiles(recipe: GrantRecipe): Promise<GrantContext[
             updatedContexts.push(context);
         } else if (context.file! instanceof File) {
             // Existing files will be overwritten
-            const url = await storageService.upload(`${GLOUD_FOLDER}/${recipe.id}/${context.file!.name}`, context.file!);
-            const newContext = { ...context, fileUrl: url };
+            const storagePath = `${GLOUD_FOLDER}/${recipe.id}/${context.file!.name}`;
+            const url = await storageService.upload(storagePath, context.file!);
+            const newContext = { ...context, fileUrl: url, storagePath };
             delete newContext.file;
             updatedContexts.push(newContext);
         } else {
-            const index = cloudFiles.indexOf(context.name);
+            const index = context.name ? cloudFiles.indexOf(context.name) : -1;
             if (index > -1) {  // remove from cloudFiles list
                 cloudFiles.splice(index, 1);
                 updatedContexts.push(context);
