@@ -1,6 +1,6 @@
-import type { Identifier, User } from "@digitalaidseattle/core";
+import { getCoreServices, type Identifier, type User } from "@digitalaidseattle/core";
 import { FirestoreService } from "@digitalaidseattle/firebase";
-import { authService } from "../App";
+import { collection, getDocs, query, where } from "firebase/firestore";
 import { FIRESTORE_COLLECTIONS } from "../constants/firestoreCollections";
 import type { GrantProposal } from "../types";
 import { ProposalExporter, SUPPORTED_DOWNLOAD_TYPE } from "./ProposalExporter";
@@ -48,7 +48,7 @@ class GrantProposalService extends FirestoreService<GrantProposal> {
     mapper?: (json: any) => GrantProposal,
     user?: User
   ): Promise<GrantProposal> {
-    const sessionUser = user ?? await authService.getUser();
+    const sessionUser = user ?? await getCoreServices().authService!.getUser();
     if (!sessionUser) throw new Error("Valid user not found.");
 
     const now = new Date();
@@ -79,6 +79,7 @@ class GrantProposalService extends FirestoreService<GrantProposal> {
     mapper?: (json: any) => GrantProposal,
     user?: User
   ): Promise<GrantProposal> {
+    const authService = getCoreServices().authService!;
     const sessionUser = user ?? await authService.getUser();
     if (!sessionUser) throw new Error("Valid user not found.");
 
@@ -97,6 +98,15 @@ class GrantProposalService extends FirestoreService<GrantProposal> {
 
   async download(proposal: GrantProposal, downloadType: SUPPORTED_DOWNLOAD_TYPE): Promise<void> {
     return this.proposalExporter.run(proposal, downloadType);
+  }
+
+  async proposalNameExists(name: string): Promise<boolean> {
+    const q = query(
+      collection(this.db, FIRESTORE_COLLECTIONS.grantProposals),
+      where("name", "==", name)
+    );
+    const snapshot = await getDocs(q);
+    return !snapshot.empty;
   }
 
   async deleteProposal(proposal: Pick<GrantProposal, "id" | "grantRecipeId">): Promise<void> {
