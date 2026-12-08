@@ -111,8 +111,12 @@ class GrantRecipeService extends FirestoreService<GrantRecipe> {
       updatedBy: userEmail,
     } as GrantRecipe;
 
+    //insert needs to remove the id field, otherwise Firestore will throw an error
+    const cleanedRecipe = this.cleanGrantRecipe(saveRecipe);
+    delete cleanedRecipe.id;
+
     const inserted = await super.insert(
-      this.cleanGrantRecipe(saveRecipe),
+      cleanedRecipe,
       select,
       mapper,
       user
@@ -158,9 +162,11 @@ class GrantRecipeService extends FirestoreService<GrantRecipe> {
       updatedBy: userEmail,
     } as GrantRecipe;
 
+    const cleanedRecipe = this.cleanGrantRecipe(saveRecipe);
+
     return super.update(
       entityId,
-      this.cleanGrantRecipe(saveRecipe),
+      cleanedRecipe,
       select,
       mapper,
       user
