@@ -3,9 +3,11 @@ import { FirestoreService } from "@digitalaidseattle/firebase";
 import { collection, getDocs, limit, query, QueryConstraint, where } from "firebase/firestore";
 import Handlebars from "handlebars";
 import { FIRESTORE_COLLECTIONS } from "../constants/firestoreCollections";
-import type { GrantRecipe } from "../types";
+import type { GrantContext, GrantRecipe } from "../types";
 import { requireRecipeName } from "../utils/recipeValidation";
 import { SettingsService } from "./settingsService";
+import { Configuration } from "./Configuration";
+import { UrlContextService } from "./urlContextService";
 
 export const DUPLICATE_RECIPE_NAME_ERROR = "Duplicate recipe name already exists.";
 
@@ -40,6 +42,39 @@ class GrantRecipeService extends FirestoreService<GrantRecipe> {
     };
   }
 
+  cleanGrantContext(context: GrantContext): GrantContext {
+    const cleaned: GrantContext = {
+      type: context.type,
+      name: context.name,
+      value: context.value,
+      ...(context.tokenCount !== undefined && { tokenCount: context.tokenCount }),
+      ...(context.fileUrl !== undefined && { fileUrl: context.fileUrl }),
+    }
+    delete cleaned.file;
+    return cleaned;
+  }
+
+  cleanGrantRecipe(recipe: GrantRecipe): GrantRecipe {
+    return {
+      id: recipe.id,
+      createdAt: recipe.createdAt,
+      createdBy: recipe.createdBy,
+      updatedAt: recipe.updatedAt,
+      updatedBy: recipe.updatedBy,
+      lastSubmitted: recipe.lastSubmitted,
+      description: recipe.description,
+      rating: recipe.rating,
+      tags: recipe.tags,
+      template: recipe.template,
+      prompt: recipe.prompt,
+      contexts: (recipe.contexts ?? []).map(gc => this.cleanGrantContext(gc)),
+      inputParameters: recipe.inputParameters,
+      outputsWithWordCount: recipe.outputsWithWordCount,
+      tokenCount: recipe.tokenCount,
+      modelType: recipe.modelType,
+    };
+  }
+
   /**
    * Create: generates and stores the compiled prompt,
    * then adds timestamps and user metadata.
@@ -57,43 +92,37 @@ class GrantRecipeService extends FirestoreService<GrantRecipe> {
       throw new Error("grantRecipeService.insert: user.email is required");
     }
 
-    const now = new Date();
     const description = entity.description.trim();
-
     await this.assertUniqueDescription(description);
 
     // Compile prompt from template before saving
     const prompt = await this.generatePromptWithInputs(entity);
+    const now = new Date();
+    const userEmail = sessionUser.email;
 
-    const cleaned = {
+    const saveRecipe = {
       ...entity,
-      description,
-      contexts: (entity.contexts ?? []).map(gc => {
-        const clone = { ...gc }
-        delete clone.file;
-        return clone
-      })
-    }
-    delete cleaned.id;
-
-    const savedRecipe = {
-      ...cleaned,
       prompt,
+      description,
       createdAt: now,
-      createdBy: sessionUser.email,
+      createdBy: userEmail,
       updatedAt: now,
-      updatedBy: sessionUser.email,
+      updatedBy: userEmail,
     } as GrantRecipe;
 
+    //insert needs to remove the id field, otherwise Firestore will throw an error
+    const cleanedRecipe = this.cleanGrantRecipe(saveRecipe);
+    delete cleanedRecipe.id;
+
     const inserted = await super.insert(
-      savedRecipe,
+      cleanedRecipe,
       select,
       mapper,
       user
     );
 
     return {
-      ...savedRecipe,
+      ...inserted,
       id: inserted.id,
     };
   }
@@ -117,31 +146,26 @@ class GrantRecipeService extends FirestoreService<GrantRecipe> {
     }
 
     const description = updatedFields.description.trim();
-
     await this.assertUniqueDescription(description, entityId);
-
-    const cleaned = {
-      ...updatedFields,
-      description,
-      contexts: (updatedFields.contexts ?? []).map(gc => {
-        const clone = { ...gc }
-        delete clone.file;
-        return clone
-      })
-    }
 
     // Compile prompt from template before saving
     const prompt = await this.generatePromptWithInputs(updatedFields);
-    console.log("Updating recipe with prompt:", prompt, cleaned);
+    const now = new Date();
+    const userEmail = sessionUser.email;
+
+    const saveRecipe = {
+      ...updatedFields,
+      prompt,
+      description,
+      updatedAt: now,
+      updatedBy: userEmail,
+    } as GrantRecipe;
+
+    const cleanedRecipe = this.cleanGrantRecipe(saveRecipe);
 
     return super.update(
       entityId,
-      {
-        ...cleaned,
-        prompt,
-        updatedAt: new Date(),
-        updatedBy: sessionUser.email,
-      },
+      cleanedRecipe,
       select,
       mapper,
       user
@@ -210,6 +234,30 @@ class GrantRecipeService extends FirestoreService<GrantRecipe> {
       throw new Error(DUPLICATE_RECIPE_NAME_ERROR);
     }
   }
+
+  // Count on blur rather than issuing an AI request for every keystroke.
+  async countContextTokens(recipe: GrantRecipe, context: GrantContext): Promise<{ tokenCount: number | null, countError: unknown }> {
+    const urlContextService = UrlContextService.getInstance();
+    const grantAiService = Configuration.getInstance().aiService;
+
+    const modelType = recipe.modelType;
+    let tokenCount: number | null = null;
+    let countError: unknown;
+    try {
+      if (context.type === 'url') {
+        if (context.value && urlContextService.isValidUrl(context.value)) {
+          const pageText = await urlContextService.fetchPageText(context.value);
+          tokenCount = await grantAiService.calcTokenCount(modelType, pageText);
+        }
+      } else {
+        tokenCount = await grantAiService.calcTokenCount(modelType, context.value || '');
+      }
+    } catch (err) {
+      countError = err;
+    }
+    return { tokenCount, countError };
+  }
+
 }
 
 export const grantRecipeService = new GrantRecipeService();
