@@ -55,6 +55,27 @@ class GrantRecipeService extends FirestoreService<GrantRecipe> {
     return cleaned;
   }
 
+  cleanGrantRecipe(recipe: GrantRecipe): GrantRecipe {
+    return {
+      id: recipe.id,
+      createdAt: recipe.createdAt,
+      createdBy: recipe.createdBy,
+      updatedAt: recipe.updatedAt,
+      updatedBy: recipe.updatedBy,
+      lastSubmitted: recipe.lastSubmitted,
+      description: recipe.description,
+      rating: recipe.rating,
+      tags: recipe.tags,
+      template: recipe.template,
+      prompt: recipe.prompt,
+      contexts: (recipe.contexts ?? []).map(gc => this.cleanGrantContext(gc)),
+      inputParameters: recipe.inputParameters,
+      outputsWithWordCount: recipe.outputsWithWordCount,
+      tokenCount: recipe.tokenCount,
+      modelType: recipe.modelType,
+    };
+  }
+
   /**
    * Create: generates and stores the compiled prompt,
    * then adds timestamps and user metadata.
@@ -72,39 +93,33 @@ class GrantRecipeService extends FirestoreService<GrantRecipe> {
       throw new Error("grantRecipeService.insert: user.email is required");
     }
 
-    const now = new Date();
     const description = entity.description.trim();
-
     await this.assertUniqueDescription(description);
 
     // Compile prompt from template before saving
     const prompt = await this.generatePromptWithInputs(entity);
+    const now = new Date();
+    const userEmail = sessionUser.email;
 
-    const cleaned = {
+    const saveRecipe = {
       ...entity,
-      description,
-      contexts: (entity.contexts ?? []).map(gc => this.cleanGrantContext(gc))
-    }
-    delete cleaned.id;
-
-    const savedRecipe = {
-      ...cleaned,
       prompt,
+      description,
       createdAt: now,
-      createdBy: sessionUser.email,
+      createdBy: userEmail,
       updatedAt: now,
-      updatedBy: sessionUser.email,
+      updatedBy: userEmail,
     } as GrantRecipe;
 
     const inserted = await super.insert(
-      savedRecipe,
+      this.cleanGrantRecipe(saveRecipe),
       select,
       mapper,
       user
     );
 
     return {
-      ...savedRecipe,
+      ...inserted,
       id: inserted.id,
     };
   }
@@ -128,27 +143,24 @@ class GrantRecipeService extends FirestoreService<GrantRecipe> {
     }
 
     const description = updatedFields.description.trim();
-
     await this.assertUniqueDescription(description, entityId);
-
-    const cleaned = {
-      ...updatedFields,
-      description,
-      contexts: (updatedFields.contexts ?? []).map(gc => this.cleanGrantContext(gc))
-    }
 
     // Compile prompt from template before saving
     const prompt = await this.generatePromptWithInputs(updatedFields);
-    console.log("Updating recipe with prompt:", prompt, cleaned);
+    const now = new Date();
+    const userEmail = sessionUser.email;
+
+    const saveRecipe = {
+      ...updatedFields,
+      prompt,
+      description,
+      updatedAt: now,
+      updatedBy: userEmail,
+    } as GrantRecipe;
 
     return super.update(
       entityId,
-      {
-        ...cleaned,
-        prompt,
-        updatedAt: new Date(),
-        updatedBy: sessionUser.email,
-      },
+      this.cleanGrantRecipe(saveRecipe),
       select,
       mapper,
       user
