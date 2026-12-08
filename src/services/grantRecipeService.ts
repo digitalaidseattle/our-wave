@@ -43,6 +43,18 @@ class GrantRecipeService extends FirestoreService<GrantRecipe> {
     };
   }
 
+  cleanGrantContext(context: GrantContext): GrantContext {
+    const cleaned: GrantContext = {
+      type: context.type,
+      name: context.name,
+      value: context.value,
+      ...(context.tokenCount !== undefined && { tokenCount: context.tokenCount }),
+      ...(context.fileUrl !== undefined && { fileUrl: context.fileUrl }),
+    }
+    delete cleaned.file;
+    return cleaned;
+  }
+
   /**
    * Create: generates and stores the compiled prompt,
    * then adds timestamps and user metadata.
@@ -71,11 +83,7 @@ class GrantRecipeService extends FirestoreService<GrantRecipe> {
     const cleaned = {
       ...entity,
       description,
-      contexts: (entity.contexts ?? []).map(gc => {
-        const clone = { ...gc }
-        delete clone.file;
-        return clone
-      })
+      contexts: (entity.contexts ?? []).map(gc => this.cleanGrantContext(gc))
     }
     delete cleaned.id;
 
@@ -126,11 +134,7 @@ class GrantRecipeService extends FirestoreService<GrantRecipe> {
     const cleaned = {
       ...updatedFields,
       description,
-      contexts: (updatedFields.contexts ?? []).map(gc => {
-        const clone = { ...gc }
-        delete clone.file;
-        return clone
-      })
+      contexts: (updatedFields.contexts ?? []).map(gc => this.cleanGrantContext(gc))
     }
 
     // Compile prompt from template before saving
