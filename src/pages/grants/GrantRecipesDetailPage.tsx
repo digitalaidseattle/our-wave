@@ -3,8 +3,8 @@
  * 
  * @copyright 2025 Digital Aid Seattle
 */
-import { useContext, useEffect, useState } from "react";
-import { NavLink, useNavigate, useParams } from "react-router-dom";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { NavLink, useBeforeUnload, useBlocker, useNavigate, useParams } from "react-router-dom";
 
 import { HomeOutlined, InfoCircleOutlined } from "@ant-design/icons";
 import DeleteIcon from "@mui/icons-material/Delete";
@@ -19,12 +19,19 @@ import { HelpTopicContext } from "../../components/HelpTopicContext";
 import { LoadingOverlay } from "../../components/LoadingOverlay";
 import { SplitButton } from "../../components/SplitButton";
 import { StableCursorTextField } from "../../components/StableCursorTextfield";
-import { grantRecipeService } from "../../services/grantRecipeService";
+import { DUPLICATE_RECIPE_NAME_ERROR, grantRecipeService } from "../../services/grantRecipeService";
 import { cloneRecipe } from "../../transactions/CloneRecipe";
 import { generateProposal } from "../../transactions/GenerateProposal";
 import { saveRecipe } from "../../transactions/SaveRecipe";
 import { GrantOutput, GrantRecipe, Timestamp } from "../../types";
 import { DateUtils } from "../../utils/dateUtils";
+import {
+  DUPLICATE_OUTPUT_FIELD_ERROR,
+  DUPLICATE_PROJECT_CONTEXT_ERROR,
+  getDuplicateOutputFieldNameIndexes,
+  getDuplicateProjectContextNameIndexes,
+  hasRecipeName
+} from "../../utils/recipeValidation";
 import { GrantAiService } from "./grantAiService";
 import { GrantContextEditor } from "./GrantContextEditor";
 import { GrantInfoEditor } from "./GrantInfoEditor";
@@ -36,11 +43,14 @@ const HELP_DRAWER_WIDTH = 300;
 const HELP_TITLE = "Our Wave";
 const HELP_DICTIONARY = {
   "Info": "Change the description for easier tracking in the application.  A rating change can aid in selecting better recipes.  Tags can help categorize recipes.",
-  "Contexts": "Information about your organization and project that will be included in the project conext.",
+  "Contexts": "Information about your organization and project that will be included in the project context.",
   "Template": "This template is filled with text and combined with the output parameters.",
   "Prompt": "This prompt template is filled with text using the input and output parameters.",
   "Outputs": "Guidance for output constraints.",
 }
+const LOADING_MESSAGES = [
+  "AI-generated content may contain inaccuracies or hallucinations.",
+  "Please review all generated content before use."];
 
 export const TextEditor = ({
   title,
@@ -120,16 +130,17 @@ const GrantRecipesDetailPage: React.FC = () => {
   const notifications = useNotifications();
   const navigate = useNavigate();
   const { loading, setLoading } = useContext(LoadingContext);
+  const allowNavigationRef = useRef(false);
 
   const [recipe, setRecipe] = useState<GrantRecipe>(grantRecipeService.empty());
   const [lastUpdated, setLastUpdated] = useState<string>("");
   const [dirty, setDirty] = useState<boolean>(false);
   const { showHelp } = useHelp();
   const [helpTopic, setHelpTopic] = useState<string | undefined>();
-  const [hasValidDescription, setHasValidDescription] = useState<boolean>(false);
   const [hasCompleteOutputFields, setHasCompleteOutputFields] = useState<boolean>(false);
   const [hasValidTemplate, setHasValidTemplate] = useState<boolean>(false);
   const [descriptionTouched, setDescriptionTouched] = useState<boolean>(false);
+  const [duplicateDescriptionError, setDuplicateDescriptionError] = useState<string | null>(null);
   const [templateTouched, setTemplateTouched] = useState<boolean>(false);
   const [outputFieldTouched, setOutputFieldTouched] = useState<Record<string, boolean>>({});
   const [openDeleteDialog, setOpenDeleteDialog] = useState(false);
@@ -137,21 +148,37 @@ const GrantRecipesDetailPage: React.FC = () => {
   const [rating, setRating] = useState<number>(0);
   const [isFileUploading, setIsFileUploading] = useState<boolean>(false);
 
+  const shouldBlockNavigation = useCallback(
+    () => dirty && !allowNavigationRef.current,
+    [dirty]
+  );
+  const navigationBlocker = useBlocker(shouldBlockNavigation);
+
+  useBeforeUnload(useCallback((event: BeforeUnloadEvent) => {
+    if (dirty && !allowNavigationRef.current) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+  }, [dirty]));
+
+  const hasValidDescription = hasRecipeName(recipe);
   const isDescriptionMissing = !hasValidDescription;
   const isOutputFieldsIncomplete = !hasCompleteOutputFields;
   const isTemplateMissing = !hasValidTemplate;
-  const isSaveDisabled = loading || !dirty || isDescriptionMissing;
+  const duplicateOutputFieldIndexes = getDuplicateOutputFieldNameIndexes(recipe.outputsWithWordCount ?? []);
+  const duplicateProjectContextIndexes = getDuplicateProjectContextNameIndexes(recipe.contexts ?? []);
+  const hasDuplicateOutputFields = duplicateOutputFieldIndexes.size > 0;
+  const hasDuplicateProjectContexts = duplicateProjectContextIndexes.size > 0;
+  const isSaveDisabled = loading || !dirty || isDescriptionMissing || hasDuplicateOutputFields || hasDuplicateProjectContexts;
   const isCloneDisabled = loading || isDescriptionMissing;
-  const isGenerateDisabled = loading || isFileUploading || isDescriptionMissing || isOutputFieldsIncomplete || isTemplateMissing;
+  const isGenerateDisabled = loading || isFileUploading || isDescriptionMissing || isOutputFieldsIncomplete || isTemplateMissing || hasDuplicateOutputFields || hasDuplicateProjectContexts;
+  const descriptionError = duplicateDescriptionError
+    ?? (descriptionTouched && isDescriptionMissing ? "Title is required." : undefined);
 
   const actionMessages: string[] = [];
   if (!loading && hasValidDescription && !dirty) {
     actionMessages.push("Make a change to enable Save.");
   }
-
-  useEffect(() => {
-    setHasValidDescription((recipe?.description ?? "").trim().length > 0);
-  }, [recipe?.description]);
 
   useEffect(() => {
     const outputs = recipe?.outputsWithWordCount ?? [];
@@ -166,12 +193,15 @@ const GrantRecipesDetailPage: React.FC = () => {
   }, [recipe?.template]);
 
   useEffect(() => {
+    allowNavigationRef.current = false;
+
     if (id) {
       grantRecipeService.getById(id)
         .then(found => {
           setRecipe(found);
           setDirty(false);
           setDescriptionTouched(false);
+          setDuplicateDescriptionError(null);
           setTemplateTouched(false);
           setOutputFieldTouched({});
         });
@@ -179,6 +209,7 @@ const GrantRecipesDetailPage: React.FC = () => {
       // Initialize new recipe with default blank fields
       setRecipe(grantRecipeService.empty());
       setDescriptionTouched(false);
+      setDuplicateDescriptionError(null);
       setTemplateTouched(false);
       setOutputFieldTouched({});
     }
@@ -197,16 +228,34 @@ const GrantRecipesDetailPage: React.FC = () => {
       notifications.error("Please name your recipe before saving.");
       return;
     }
+    if (hasDuplicateOutputFields) {
+      notifications.error(DUPLICATE_OUTPUT_FIELD_ERROR);
+      return;
+    }
+    if (hasDuplicateProjectContexts) {
+      notifications.error(DUPLICATE_PROJECT_CONTEXT_ERROR);
+      return;
+    }
+    const isNewRecipe = !recipe.id;
     setLoading(true);
     saveRecipe(recipe)
       .then(saved => {
         setRecipe(saved);
         setDirty(false);
+        if (isNewRecipe) {
+          allowNavigationRef.current = true;
+          navigate(`/grant-recipes/${saved.id}`, { replace: true });
+        }
         notifications.success(`${saved.description} has been successfully saved.`)
       })
       .catch(err => {
         console.error(err)
-        notifications.error(`Could not save this recipe. ${err.message}`)
+        if (err instanceof Error && err.message === DUPLICATE_RECIPE_NAME_ERROR) {
+          setDescriptionTouched(true);
+          setDuplicateDescriptionError(DUPLICATE_RECIPE_NAME_ERROR);
+          return;
+        }
+        notifications.error(`Could not save this recipe.`, `${err.message}`)
       })
       .finally(() => setLoading(false))
   }
@@ -221,12 +270,13 @@ const GrantRecipesDetailPage: React.FC = () => {
     setLoading(true);
     cloneRecipe(recipe)
       .then(cloned => {
+        allowNavigationRef.current = true;
         navigate(`/grant-recipes/${cloned.id}`);
         notifications.success(`${recipe.description} has been successfully cloned.`)
       })
       .catch(err => {
         console.error(err)
-        notifications.error(`Could not clone this recipe. ${err.message}`)
+        notifications.error(`Could not clone this recipe.`, `${err.message}`)
       })
       .finally(() => setLoading(false))
   }
@@ -242,6 +292,14 @@ const GrantRecipesDetailPage: React.FC = () => {
       notifications.error("Please complete output fields before generating.");
       return;
     }
+    if (hasDuplicateOutputFields) {
+      notifications.error(DUPLICATE_OUTPUT_FIELD_ERROR);
+      return;
+    }
+    if (hasDuplicateProjectContexts) {
+      notifications.error(DUPLICATE_PROJECT_CONTEXT_ERROR);
+      return;
+    }
     if (!hasValidTemplate) {
       setTemplateTouched(true);
       notifications.error("Please enter a template before generating.");
@@ -253,14 +311,13 @@ const GrantRecipesDetailPage: React.FC = () => {
       generateProposal(recipe)
         .then(proposal => {
           notifications.success(`Proposal generated for ${recipe.description}.`);
+          allowNavigationRef.current = true;
           navigate(`/grant-proposals/${proposal.id}`);
         })
         .catch((err: unknown) => {
           console.error(err);
           const errorMessage = err instanceof Error ? err.message : "Unknown error";
-          notifications.error(
-            `Could not generate a proposal for this recipe. ${errorMessage}`
-          )
+          notifications.error(`Could not generate a proposal for this recipe.`, `${errorMessage}`)
         })
         .finally(() => {
           setLoading(false);
@@ -324,6 +381,9 @@ const GrantRecipesDetailPage: React.FC = () => {
   }
 
   function handleInfoChange(updated: GrantRecipe): void {
+    if (updated.description !== recipe.description) {
+      setDuplicateDescriptionError(null);
+    }
     setRecipe(updated);
     setDirty(true);
   }
@@ -382,13 +442,13 @@ const GrantRecipesDetailPage: React.FC = () => {
     if (recipe.id) {
       grantRecipeService.update(recipe.id, { ...recipe, rating: value })
         .then(updated => setRecipe(updated))
-        .catch(err => notifications.error(`Failed to save rating: ${err instanceof Error ? err.message : 'Unknown error'}`));
+        .catch(err => notifications.error(`Failed to save rating.`, `${err instanceof Error ? err.message : undefined}`));
     }
   }
 
   return (recipe &&
     <>
-      <LoadingOverlay />
+      <LoadingOverlay messages={LOADING_MESSAGES} />
       <HelpTopicContext.Provider value={{ helpTopic, setHelpTopic }} >
         <GrantRecipeContext.Provider value={{ recipe, setRecipe }} >
           <Breadcrumbs aria-label="breadcrumbs">
@@ -422,7 +482,7 @@ const GrantRecipesDetailPage: React.FC = () => {
                       <GrantInfoEditor
                         recipe={recipe}
                         onChange={handleInfoChange}
-                        showDescriptionError={descriptionTouched && isDescriptionMissing}
+                        descriptionError={descriptionError}
                         onDescriptionBlur={() => setDescriptionTouched(true)}
                         onEdit={() => setDirty(true)}
                       />
@@ -441,11 +501,13 @@ const GrantRecipesDetailPage: React.FC = () => {
                         onChange={handleGrantContextsChange}
                         onEdit={() => setDirty(true)}
                         onUploadingChange={setIsFileUploading}
+                        duplicateContextIndexes={duplicateProjectContextIndexes}
                       />
                       <GrantOutputEditor
                         fields={recipe.outputsWithWordCount}
                         onChange={handleGrantOutputChange}
                         touchedFields={outputFieldTouched}
+                        duplicateFieldIndexes={duplicateOutputFieldIndexes}
                         onFieldBlur={handleOutputFieldBlur}
                         onEdit={() => setDirty(true)}
                       />
@@ -488,7 +550,7 @@ const GrantRecipesDetailPage: React.FC = () => {
                         color="error"
                         startIcon={<DeleteIcon />}
                         onClick={handleDeleteClick}
-                        disabled={loading || isDeleting}
+                        disabled={loading || isDeleting || !recipe.id}
                       >
                         Delete
                       </Button>
@@ -502,6 +564,16 @@ const GrantRecipesDetailPage: React.FC = () => {
                     open={openDeleteDialog}
                     handleConfirm={handleDeleteConfirm}
                     handleCancel={handleDeleteCancel}
+                  />
+                  <ConfirmationDialog
+                    title={recipe.id ? "Discard unsaved changes?" : "Discard unsaved recipe?"}
+                    message={recipe.id
+                      ? "You have unsaved changes. Are you sure you want to leave this page?"
+                      : "This recipe has not been saved. Are you sure you want to leave this page?"
+                    }
+                    open={navigationBlocker.state === "blocked"}
+                    handleConfirm={() => navigationBlocker.state === "blocked" && navigationBlocker.proceed()}
+                    handleCancel={() => navigationBlocker.state === "blocked" && navigationBlocker.reset()}
                   />
                 </Card>
               </Stack>

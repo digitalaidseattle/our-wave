@@ -7,12 +7,17 @@
 
 import { authService } from "../App";
 import { GrantAiService } from "../pages/grants/grantAiService";
-import { grantProposalService } from "../services/grantProposalService";
+import { GrantProposalService } from "../services/grantProposalService";
 import { grantRecipeService } from "../services/grantRecipeService";
+import { requireRecipeName, requireUniqueRecipeConfigFields } from "../utils/recipeValidation";
 import { GrantProposal, GrantRecipe } from "../types";
 
 export async function generateProposal(recipe: GrantRecipe): Promise<GrantProposal> {
+    requireRecipeName(recipe, "generate a proposal");
+    requireUniqueRecipeConfigFields(recipe);
+
     const grantAiService = GrantAiService.getInstance();
+    const grantProposalService = GrantProposalService.getInstance();
 
     const outputs = recipe.outputsWithWordCount ?? [];
     if (outputs.length === 0) {
@@ -34,7 +39,6 @@ export async function generateProposal(recipe: GrantRecipe): Promise<GrantPropos
         ...recipe,
         lastSubmitted: now
     }
-    console.log(updatedRecipe);
 
     let savedRecipe: GrantRecipe;
     if (recipe.id) {
@@ -52,7 +56,6 @@ export async function generateProposal(recipe: GrantRecipe): Promise<GrantPropos
         recipe.contexts,
     );
 
-
     const proposal = {
         ...grantProposalService.empty(),
         name: `${savedRecipe.description} (${(savedRecipe.lastSubmitted as Date).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })})`,
@@ -60,7 +63,8 @@ export async function generateProposal(recipe: GrantRecipe): Promise<GrantPropos
         structuredResponse: JSON.parse(response.text!),
         rating: null,
         totalTokenCount: response.usageMetadata ? response.usageMetadata.totalTokenCount : null,
-        model: recipe.modelType
+        model: recipe.modelType,
+        outputs: JSON.parse(JSON.stringify(recipe.outputsWithWordCount))
     };
 
     return grantProposalService.insert(proposal,

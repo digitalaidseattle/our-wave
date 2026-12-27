@@ -32,13 +32,14 @@ import { LoadingContext } from '@digitalaidseattle/core';
 import LoadingButton from '../../components/LoadingButton';
 import { DateUtils } from '../../utils/dateUtils';
 import { DASHBOARD_STRINGS } from '../../constants/dashboard';
-import { grantProposalService } from '../../services/grantProposalService';
+import { GrantProposalService } from '../../services/grantProposalService';
 import TokenUsageMonthlyChart from './TokenUsageMonthlyChart';
 import {
   tokenUsageService,
   type MonthlyTokenUsagePoint,
   type TokenUsageSummary,
 } from '../../services/tokenUsageService';
+import { isValidRecipe } from '../../utils/recipeValidation';
 
 const numberFormatter = new Intl.NumberFormat();
 const compactNumberFormatter = new Intl.NumberFormat(undefined, {
@@ -131,7 +132,7 @@ const CloneRecipeCard = () => {
   }
 
   function handleClick() {
-    if (selectedRecipe) {
+    if (isValidRecipe(selectedRecipe, recipes)) {
       cloneRecipe(selectedRecipe)
         .then(recipe => navigate(`/grant-recipes/${recipe.id}`))
     }
@@ -150,7 +151,7 @@ const CloneRecipeCard = () => {
         </Select>
       </CardContent>
       <CardActions>
-        <Button variant="contained" disabled={!selectedRecipe} onClick={handleClick}>Clone</Button>
+        <Button variant="contained" disabled={!isValidRecipe(selectedRecipe, recipes)} onClick={handleClick}>Clone</Button>
       </CardActions>
     </Card >
   )
@@ -164,7 +165,7 @@ const CreateRecipeCard = () => {
     if (loading) return;
     setLoading(true);
     createRecipe()
-      .then(recipe => navigate(`/grant-recipes/${recipe.id}`))
+      .then(() => navigate('/grant-recipes/new'))
       .finally(() => setLoading(false));
   }
 
@@ -196,7 +197,7 @@ const TokenUsageCard = () => {
   useEffect(() => {
     let active = true;
 
-    grantProposalService.getAll()
+    GrantProposalService.getInstance().getAll()
       .then((proposals) => {
         if (!active) return;
 

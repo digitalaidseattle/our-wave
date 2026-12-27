@@ -9,9 +9,10 @@ import { LoadingOverlay } from "../../components/LoadingOverlay";
 import { grantRecipeService } from "../../services/grantRecipeService";
 import { cloneRecipe } from "../../transactions/CloneRecipe";
 import { createRecipe } from "../../transactions/CreateRecipe";
+import { deleteRecipe } from "../../transactions/DeleteRecipe";
 import type { GrantRecipe, Timestamp } from "../../types";
 import { DateUtils } from "../../utils/dateUtils";
-import { deleteRecipe } from "../../transactions/DeleteRecipe";
+import { hasRecipeName } from "../../utils/recipeValidation";
 
 const GrantRecipesListPage: React.FC = () => {
   const notifications = useNotifications();
@@ -33,7 +34,7 @@ const GrantRecipesListPage: React.FC = () => {
         .then(data => setRecipes(data))
         .catch(error => {
           console.error("Error fetching grant recipes:", error);
-          notifications.error(`Failed to retrieve grant recipes: ${error instanceof Error ? error.message : "Unknown error"}`);
+          notifications.error("Failed to retrieve grant recipes", `${error instanceof Error ? error.message : "Unknown error"}`);
         })
         .finally(() => setLoading(false));
     };
@@ -64,25 +65,32 @@ const GrantRecipesListPage: React.FC = () => {
       })
       .catch(error => {
         console.error("Error deleting recipe:", error);
-        notifications.error(`Failed to delete recipe: ${error instanceof Error ? error.message : "Unknown error"}`);
+        notifications.error("Failed to delete the recipe:", `${error instanceof Error ? error.message : undefined}`);
       })
       .finally(() => setLoading(false));
   }
 
   const handleAdd = async () => {
     createRecipe()
-      .then(recipe => navigate(`/grant-recipes/${recipe.id}`))
+      .then(() => navigate("/grant-recipes/new"))
   }
 
   const handleClone = async () => {
     const recipe = recipes.find(r => r.id === selectedIds[0]);
-    if (recipe) {
-      const inserted = await cloneRecipe(recipe);
-      navigate(`/grant-recipes/${inserted.id}`);
+    if (recipe && hasRecipeName(recipe)) {
+      try {
+        const inserted = await cloneRecipe(recipe);
+        navigate(`/grant-recipes/${inserted.id}`);
+      } catch (error) {
+        notifications.error("Failed to clone the recipe:", `${error instanceof Error ? error.message : undefined}`);
+      }
     } else {
-      notifications.error(`Failed to clone the recipe.`);
+      notifications.error("A named recipe must be selected before cloning.");
     }
   }
+
+  const selectedRecipe = recipes.find(recipe => recipe.id === selectedIds[0]);
+  const isCloneDisabled = selectedIds.length !== 1 || !selectedRecipe || !hasRecipeName(selectedRecipe);
 
   function handleRowSelection(model: GridRowSelectionModel) {
     if (!model) return;
@@ -190,7 +198,7 @@ const GrantRecipesListPage: React.FC = () => {
           <Box>
             <IconButton color="primary"
               onClick={handleClone}
-              disabled={selectedIds.length !== 1} >
+              disabled={isCloneDisabled} >
               <CopyOutlined />
             </IconButton>
           </Box>
